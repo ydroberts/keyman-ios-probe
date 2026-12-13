@@ -27,8 +27,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 26.6 = runner default (newest 26.x); 26.3 = the Xcode Keyman built the engine with.
-        xcode: ["26.6", "26.3"]
+        # 26.6 = runner default (newest 26.x). 26.3 (the Xcode Keyman built the engine with)
+        # also passed on 2026-12-13; add it back here to re-test both.
+        xcode: ["26.6"]
 
     steps:
       - name: Select Xcode
@@ -85,7 +86,7 @@ jobs:
           set -o pipefail
           xcodebuild -project KMSample2.xcodeproj -target KMSample2 -configuration Debug \
             -sdk iphonesimulator SYMROOT="$PWD/build" \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             2>&1 | tee "$GITHUB_WORKSPACE/out/build-simulator.log" | { grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true; } | tail -40
 
       - name: Inspect products
@@ -101,23 +102,45 @@ jobs:
             echo "## Extension links"; otool -L "$appex/SWKeyboard"
           } 2>&1 | tee "$GITHUB_WORKSPACE/out/products.txt"
 
-      - name: Launch on simulator (runtime linking check)
-        continue-on-error: true
+      - name: Launch on simulator (must stay running)
+        # No continue-on-error: any failure below fails the job. Artifacts still upload (if: always()).
         run: |
-          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name|test("^iPhone"))][0].udid')
-          echo "Simulator: $udid"
-          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
+          fail() { echo "LAUNCH TEST FAILED: $*" | tee -a out/launch.txt; exit 1; }
+          : > out/launch.txt
           app=$(find work/ios/samples/KMSample2/build -path "*Debug-iphonesimulator*" -name "KMSample2.app" | head -1)
+          [ -n "$app" ] || fail "simulator app not found"
+
+          # 1. Signatures must be valid before we even launch (ad-hoc is enough for the simulator).
+          codesign --verify --deep --strict --verbose=2 "$app" > out/codesign.txt 2>&1 \
+            || { cat out/codesign.txt; fail "codesign --verify failed"; }
+          for f in "$app"/Frameworks/*.framework "$app"/PlugIns/*.appex; do
+            echo "== $f"; codesign -dv "$f" 2>&1 | grep -E "Signature|Identifier|TeamIdentifier"
+          done >> out/codesign.txt
+
+          # 2. Boot, install, launch with console capture.
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name|test("^iPhone"))][0].udid')
+          echo "Simulator: $udid" | tee -a out/launch.txt
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
-          # --console-pty captures the app's stdout/stderr (dyld and Swift fatal errors land here)
           ( xcrun simctl launch --console-pty "$udid" org.sil.Keyman.ios.Sample2 > out/console.txt 2>&1 & )
-          sleep 4;  xcrun simctl io "$udid" screenshot out/simulator-04s.png || true
-          sleep 20; xcrun simctl io "$udid" screenshot out/simulator-24s.png || true
+          sleep 5;  xcrun simctl io "$udid" screenshot out/simulator-05s.png || true
+          sleep 25; xcrun simctl io "$udid" screenshot out/simulator-30s.png || true
+
+          # 3. Evidence.
           xcrun simctl spawn "$udid" log show --last 3m --style compact \
             --predicate 'processImagePath CONTAINS "KMSample2" OR senderImagePath CONTAINS "KMSample2"' > out/simulator-log.txt 2>&1 || true
           mkdir -p out/crash
           find ~/Library/Logs/DiagnosticReports -iname "*KMSample2*" -exec cp {} out/crash/ \; 2>/dev/null || true
-          if ls out/crash/* >/dev/null 2>&1; then echo "CRASH REPORT FOUND: $(ls out/crash)"; else echo "No crash report"; fi | tee out/launch.txt
+          running=$(xcrun simctl spawn "$udid" launchctl list | grep -F "UIKitApplication:org.sil.Keyman.ios.Sample2" || true)
+          echo "launchctl after 30 s: ${running:-<not listed>}" | tee -a out/launch.txt
+
+          # 4. Verdict.
+          if ls out/crash/* >/dev/null 2>&1; then fail "crash report: $(ls out/crash)"; fi
+          if grep -qiE "Library not loaded|Symbol not found|Code Signature Invalid|dyld\[" out/console.txt out/simulator-log.txt; then
+            fail "framework-loading or code-signature error in logs"; fi
+          pid=$(echo "$running" | awk '{print $1}')
+          [[ "$pid" =~ ^[0-9]+$ ]] || fail "app is not running 30 s after launch"
+          echo "LAUNCH TEST PASSED: app running (pid $pid) 30 s after launch, no crash report, no loader errors" | tee -a out/launch.txt
 
       - name: Upload results
         if: always()
