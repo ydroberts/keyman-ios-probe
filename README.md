@@ -52,7 +52,48 @@ Standard GitHub-hosted macOS runners are free for public repositories.
 
 ## Results
 
-_To be filled in after the first run._
+Runs on 2026-12-13 (UTC), GitHub-hosted `macos-26` arm64, macOS 26.7.3:
+
+| Run | Purpose | Result | Wall time |
+|---|---|---|---|
+| 49054556186 | first attempt | failed in 13 s: pinned the annotated **tag object** SHA instead of the commit it points to (raw URL 404) | 0:19 |
+| 49054672165 | build | both jobs: Carthage, device and simulator builds **succeeded** | 15:59 |
+| 49056179439 | launch diagnosis | builds succeeded again; captured the simulator crash report | 17:40 |
+
+Compilation (both runs, both Xcode versions):
+
+| | Xcode 26.6 (17F113), iOS SDK 26.5, Swift 6.3.3 | Xcode 26.3 (17C529), iOS SDK 26.2, Swift 6.2.4 |
+|---|---|---|
+| Carthage dependencies | built (≈9.5 min) | built (≈8 min) |
+| KMSample2 device build, unsigned | **BUILD SUCCEEDED** (≈50 s) | **BUILD SUCCEEDED** (≈30 s) |
+| KMSample2 simulator build | **BUILD SUCCEEDED** | **BUILD SUCCEEDED** |
+| Build warnings | 7, none from Keyman code (manual target order, run-script outputs, SwiftLint absent, AppIntents metadata) | same |
+
+So the prebuilt engine (made with Xcode 26.3, Swift 6.2.4, library evolution)
+is consumed without error by Xcode 26.6 / Swift 6.3.3.
+
+Products: `KMSample2.app` 21 MB, of which the `SWKeyboard.appex` extension is
+5.3 MB; embedded frameworks DeviceKit, KeymanEngine, Reachability, Sentry,
+ZIPFoundation; minimum iOS 15.6; iPhone and iPad (`UIDeviceFamily` 1, 2).
+
+Simulator launch: the app process started, then was killed by the loader
+before any app code ran:
+`EXC_BAD_ACCESS / SIGKILL (Code Signature Invalid)`, termination namespace
+`CODESIGNING`, "Invalid Page", in `dyld_sim` while loading a dependent framework.
+Cause (diagnosis): the simulator build used `CODE_SIGNING_ALLOWED=NO`. The
+project embeds frameworks with *Remove headers on copy*, which modifies them,
+but with signing disallowed they are not re-signed, so their signature no
+longer matches. Apple-silicon simulators enforce signatures. This is a probe
+configuration fault, not an engine or Xcode incompatibility. The fix is to
+build for the simulator with an ad-hoc signature (`CODE_SIGN_IDENTITY=-`,
+signing allowed); not yet re-run.
+
+Runner usage: about 59 macOS runner-minutes in total. Cost: $0 (standard
+runners are free for public repositories). The same minutes in a private
+repository would be about $3.70 at $0.062/min, inside the free plan's $12
+monthly allowance.
+
+See [PROCEDURE.md](PROCEDURE.md) for the reusable procedure.
 
 ## Licence
 
