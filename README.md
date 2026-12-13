@@ -18,7 +18,7 @@ Xcode 26.3 (the Xcode Keyman used to build the engine):
 1. Downloads `keyman-engine-ios-18.0.255.zip` from `downloads.keyman.com` and
    verifies it against Keyman's published MD5 and a recorded SHA-256.
 2. Fetches `Cartfile` / `Cartfile.resolved` from the Keyman source at tag
-   `release@18.0.255` (commit `1678290c`), pinning Reachability 5.2.4,
+   `release@18.0.255` (commit `0feafb7e`), pinning Reachability 5.2.4,
    DeviceKit 5.7.0, sentry-cocoa 8.58.0 and ZIPFoundation 0.9.20.
 3. Builds those dependencies with Carthage, using the same command as Keyman's
    `ios/build.sh`: `carthage build --use-xcframeworks --no-use-binaries --platform iOS`.

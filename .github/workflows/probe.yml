@@ -14,7 +14,7 @@ permissions:
 env:
   KEYMAN_VERSION: "18.0.255"
   KEYMAN_TAG: "release@18.0.255"
-  KEYMAN_TAG_COMMIT: "1678290c0b3d28ac7612447f171002f96c7eeb0e"
+  KEYMAN_TAG_COMMIT: "0feafb7e68ef7fbb3ac2a3a6ccaf9caa94d8dfed"  # commit the annotated tag points to
   ENGINE_URL: "https://downloads.keyman.com/ios/stable/18.0.255/keyman-engine-ios-18.0.255.zip"
   ENGINE_MD5: "d0c95fdc1003b7fe73dd867d52bf4f22"      # published by Keyman (.download_info)
   ENGINE_SHA256: "05ca550322f76538dd6dbed6477ad76ada3dfc4bde968f63380c4320e9a0b449"  # recorded 2026-12-12
