@@ -59,6 +59,7 @@ Runs on 2026-12-13 (UTC), GitHub-hosted `macos-26` arm64, macOS 26.7.3:
 | 49054556186 | first attempt | failed in 13 s: pinned the annotated **tag object** SHA instead of the commit it points to (raw URL 404) | 0:19 |
 | 49054672165 | build | both jobs: Carthage, device and simulator builds **succeeded** | 15:59 |
 | 49056179439 | launch diagnosis | builds succeeded again; captured the simulator crash report | 17:40 |
+| 49058151697 | ad-hoc simulator signing, strict launch test (Xcode 26.6 only) | builds succeeded; signatures valid; app started and ran Keyman start-up, then left the foreground within 5 s; **launch test FAILED** (correctly reported) | 14:36 |
 
 Compilation (both runs, both Xcode versions):
 
@@ -76,21 +77,32 @@ Products: `KMSample2.app` 21 MB, of which the `SWKeyboard.appex` extension is
 5.3 MB; embedded frameworks DeviceKit, KeymanEngine, Reachability, Sentry,
 ZIPFoundation; minimum iOS 15.6; iPhone and iPad (`UIDeviceFamily` 1, 2).
 
-Simulator launch: the app process started, then was killed by the loader
-before any app code ran:
-`EXC_BAD_ACCESS / SIGKILL (Code Signature Invalid)`, termination namespace
-`CODESIGNING`, "Invalid Page", in `dyld_sim` while loading a dependent framework.
-Cause (diagnosis): the simulator build used `CODE_SIGNING_ALLOWED=NO`. The
-project embeds frameworks with *Remove headers on copy*, which modifies them,
-but with signing disallowed they are not re-signed, so their signature no
-longer matches. Apple-silicon simulators enforce signatures. This is a probe
-configuration fault, not an engine or Xcode incompatibility. The fix is to
-build for the simulator with an ad-hoc signature (`CODE_SIGN_IDENTITY=-`,
-signing allowed); not yet re-run.
+Simulator launch, run 49056179439 (signing disabled): the loader killed the
+app before any app code ran: `SIGKILL (Code Signature Invalid)`, namespace
+`CODESIGNING`, in `dyld_sim`. Cause: with `CODE_SIGNING_ALLOWED=NO`, the
+frameworks embedded with *Remove headers on copy* are modified but not
+re-signed, and Apple-silicon simulators enforce signatures. Not an engine or
+Xcode incompatibility.
 
-Runner usage: about 59 macOS runner-minutes in total. Cost: $0 (standard
+Simulator launch, run 49058151697 (ad-hoc signing, `CODE_SIGN_IDENTITY=-`):
+- `codesign --verify --deep --strict` passes; every embedded framework and the
+  keyboard extension is signed ad hoc.
+- No crash report, no "Library not loaded", "Symbol not found" or signature
+  errors.
+- The app ran: within 1.6 s the log shows the Keyman engine installing the
+  sample keyboard into the App Group container, loading KeymanWeb, and logging
+  `hasFullAccess: false`, `KeymanWebViewController initKeyboardSize`.
+- Then the app left the foreground (home screen at 5 s and 30 s; not listed by
+  `launchctl` at 30 s), with no termination message in the app's own log.
+- Most likely cause, not yet proven: the probe launched the app with
+  `simctl launch --console-pty` in a detached background shell. That ties the
+  app's lifetime to the `simctl` process, which exits when it has no terminal
+  input. Next run: launch without `--console-pty` and capture the system log
+  around the app, including SpringBoard and RunningBoard termination reasons.
+
+Runner usage: about 74 macOS runner-minutes in total (4 runs). Cost: $0 (standard
 runners are free for public repositories). The same minutes in a private
-repository would be about $3.70 at $0.062/min, inside the free plan's $12
+repository would be about $4.60 at $0.062/min, inside the free plan's $12
 monthly allowance.
 
 See [PROCEDURE.md](PROCEDURE.md) for the reusable procedure.

@@ -47,17 +47,29 @@ that embeds the Keyman Engine, and most of them to any iOS app.
 
 ## 4. Simulator smoke test
 
+Make the test fail honestly: no `continue-on-error`; check signatures, crash
+reports, loader errors and whether the app is still running, and `exit 1` on
+any failure, while artifacts still upload with `if: always()`.
+
+- Verify signatures before launching:
+  `codesign --verify --deep --strict --verbose=2 <App>.app`.
+- Do **not** launch with `simctl launch --console-pty` from a background
+  shell in CI: the app is tied to the `simctl` process and is likely to end
+  when it does (observed 2026-12-13: app ran for about 1.6 s, then disappeared
+  without a crash report). Use a plain `xcrun simctl launch <udid> <bundle-id>`
+  and read the logs instead.
+- Is it still running? `xcrun simctl spawn <udid> launchctl list | grep UIKitApplication:<bundle-id>`
+  shows a numeric PID while the app runs.
+- Logs: include system processes to see termination reasons, e.g.
+  `log show --predicate 'process == "<App>" OR process == "SpringBoard" OR process == "runningboardd"'`.
 - Pick a simulator: `xcrun simctl list devices available -j | jq ...`;
   `xcrun simctl boot` then `xcrun simctl bootstatus <udid> -b` (boot takes
   about 3 minutes on a fresh runner).
-- `xcrun simctl install`, then launch with `--console-pty` in the background
-  to capture stdout/stderr.
-- Take screenshots at a few seconds and at about 25 seconds: an app that is
-  still in the foreground at 25 s did not crash on launch.
+- `xcrun simctl install`, then launch.
+- Take screenshots at about 5 s and 30 s: an app that is
+  still in the foreground at 30 s did not crash on launch.
 - Collect `~/Library/Logs/DiagnosticReports/*<App>*.ips`; these crash reports
   are JSON (one header line, then the body) and decode with a short script.
-- Mark the step `continue-on-error` so the builds' artifacts still upload,
-  but check `launch.txt` rather than trusting the step's green tick.
 
 ## 5. Artifacts
 
