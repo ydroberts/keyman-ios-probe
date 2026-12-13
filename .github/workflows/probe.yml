@@ -1,0 +1,125 @@
+name: Keyman iOS sample probe
+
+# Builds Keyman's own KMSample2 sample (system keyboard), unchanged and unsigned,
+# against the official Keyman Engine for iOS release, with current Xcode.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  KEYMAN_VERSION: "18.0.255"
+  KEYMAN_TAG: "release@18.0.255"
+  KEYMAN_TAG_COMMIT: "1678290c0b3d28ac7612447f171002f96c7eeb0e"
+  ENGINE_URL: "https://downloads.keyman.com/ios/stable/18.0.255/keyman-engine-ios-18.0.255.zip"
+  ENGINE_MD5: "d0c95fdc1003b7fe73dd867d52bf4f22"      # published by Keyman (.download_info)
+  ENGINE_SHA256: "05ca550322f76538dd6dbed6477ad76ada3dfc4bde968f63380c4320e9a0b449"  # recorded 2026-12-12
+
+jobs:
+  build:
+    name: Xcode ${{ matrix.xcode }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 26.6 = runner default (newest 26.x); 26.3 = the Xcode Keyman built the engine with.
+        xcode: ["26.6", "26.3"]
+
+    steps:
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${{ matrix.xcode }}.app"
+          mkdir -p out
+          {
+            echo "## Environment"; sw_vers; xcodebuild -version
+            echo "iphoneos SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+            swift --version 2>&1 | head -1
+          } | tee out/environment.txt
+
+      - name: Download and verify Keyman Engine
+        run: |
+          curl -sSLf -o engine.zip "$ENGINE_URL"
+          echo "$ENGINE_MD5  engine.zip" | md5sum -c - 2>/dev/null || \
+            [ "$(md5 -q engine.zip)" = "$ENGINE_MD5" ] || { echo "MD5 mismatch"; exit 1; }
+          echo "$ENGINE_SHA256  engine.zip" | shasum -a 256 -c -
+          mkdir -p work/ios && unzip -q engine.zip -d work/ios
+          ls work/ios work/ios/samples
+
+      - name: Fetch pinned dependency list from the Keyman release tag
+        working-directory: work/ios
+        run: |
+          base="https://raw.githubusercontent.com/keymanapp/keyman/$KEYMAN_TAG_COMMIT/ios"
+          curl -sSLf -o Cartfile "$base/Cartfile"
+          curl -sSLf -o Cartfile.resolved "$base/Cartfile.resolved"
+          cat Cartfile.resolved | tee ../../out/Cartfile.resolved
+
+      - name: Build dependencies with Carthage (as Keyman's ios/build.sh does)
+        working-directory: work/ios
+        run: |
+          command -v carthage || brew install carthage
+          carthage version
+          carthage checkout
+          carthage build --use-xcframeworks --no-use-binaries --platform iOS 2>&1 | tee ../../out/carthage.log
+          ls Carthage/Build
+
+      - name: Place engine next to the sample (as Keyman's samples/common.inc.sh does)
+        run: cp -R work/ios/KeymanEngine.xcframework work/ios/samples/KMSample2/
+
+      - name: Build KMSample2 for device (unsigned)
+        working-directory: work/ios/samples/KMSample2
+        run: |
+          set -o pipefail
+          xcodebuild -project KMSample2.xcodeproj -target KMSample2 -configuration Release \
+            -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$GITHUB_WORKSPACE/out/build-device.log" | { grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true; } | tail -40
+
+      - name: Build KMSample2 for simulator
+        working-directory: work/ios/samples/KMSample2
+        run: |
+          set -o pipefail
+          xcodebuild -project KMSample2.xcodeproj -target KMSample2 -configuration Debug \
+            -sdk iphonesimulator SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$GITHUB_WORKSPACE/out/build-simulator.log" | { grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true; } | tail -40
+
+      - name: Inspect products
+        working-directory: work/ios/samples/KMSample2/build
+        run: |
+          {
+            app=$(find . -maxdepth 3 -path "*Release-iphoneos*" -name "KMSample2.app" | head -1)
+            appex="$app/PlugIns/SWKeyboard.appex"
+            echo "## Device app: $app"; du -sh "$app" "$appex"
+            echo "## Embedded frameworks"; ls "$app/Frameworks" || true
+            echo "## App Info.plist (selected)"; plutil -p "$app/Info.plist" | grep -E "MinimumOSVersion|DTXcode|DTSDKName|CFBundleIdentifier"
+            echo "## Extension NSExtension"; plutil -p "$appex/Info.plist" | sed -n '/NSExtension/,$p'
+            echo "## Extension links"; otool -L "$appex/SWKeyboard"
+          } 2>&1 | tee "$GITHUB_WORKSPACE/out/products.txt"
+
+      - name: Launch on simulator (runtime linking check)
+        continue-on-error: true
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name|test("^iPhone"))][0].udid')
+          echo "Simulator: $udid"
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
+          app=$(find work/ios/samples/KMSample2/build -path "*Debug-iphonesimulator*" -name "KMSample2.app" | head -1)
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl launch "$udid" org.sil.Keyman.ios.Sample2 | tee out/launch.txt
+          sleep 20
+          xcrun simctl io "$udid" screenshot out/simulator.png
+          xcrun simctl spawn "$udid" log show --last 2m --style compact \
+            --predicate 'process == "KMSample2" OR eventMessage CONTAINS "dyld"' > out/simulator-log.txt 2>&1 || true
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i KMSample2 && echo "CRASH REPORT FOUND" | tee -a out/launch.txt || echo "No crash report" | tee -a out/launch.txt
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-xcode-${{ matrix.xcode }}
+          path: out/
+          retention-days: 30
