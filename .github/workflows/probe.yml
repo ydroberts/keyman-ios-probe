@@ -109,12 +109,15 @@ jobs:
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b
           app=$(find work/ios/samples/KMSample2/build -path "*Debug-iphonesimulator*" -name "KMSample2.app" | head -1)
           xcrun simctl install "$udid" "$app"
-          xcrun simctl launch "$udid" org.sil.Keyman.ios.Sample2 | tee out/launch.txt
-          sleep 20
-          xcrun simctl io "$udid" screenshot out/simulator.png
-          xcrun simctl spawn "$udid" log show --last 2m --style compact \
-            --predicate 'process == "KMSample2" OR eventMessage CONTAINS "dyld"' > out/simulator-log.txt 2>&1 || true
-          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i KMSample2 && echo "CRASH REPORT FOUND" | tee -a out/launch.txt || echo "No crash report" | tee -a out/launch.txt
+          # --console-pty captures the app's stdout/stderr (dyld and Swift fatal errors land here)
+          ( xcrun simctl launch --console-pty "$udid" org.sil.Keyman.ios.Sample2 > out/console.txt 2>&1 & )
+          sleep 4;  xcrun simctl io "$udid" screenshot out/simulator-04s.png || true
+          sleep 20; xcrun simctl io "$udid" screenshot out/simulator-24s.png || true
+          xcrun simctl spawn "$udid" log show --last 3m --style compact \
+            --predicate 'processImagePath CONTAINS "KMSample2" OR senderImagePath CONTAINS "KMSample2"' > out/simulator-log.txt 2>&1 || true
+          mkdir -p out/crash
+          find ~/Library/Logs/DiagnosticReports -iname "*KMSample2*" -exec cp {} out/crash/ \; 2>/dev/null || true
+          if ls out/crash/* >/dev/null 2>&1; then echo "CRASH REPORT FOUND: $(ls out/crash)"; else echo "No crash report"; fi | tee out/launch.txt
 
       - name: Upload results
         if: always()
